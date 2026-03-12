@@ -26,6 +26,7 @@ except Exception:
 
 from engine.data_layer.feed_manager import process_tick
 from shared_lib.smartapi_login import auto_login
+from core.system_guard import SystemGuard
 
 # Load .env automatically if present
 load_dotenv()
@@ -201,6 +202,11 @@ def run_as_script():
 def start_feed():
     """Convenience entrypoint for starting the feed from scripts/start_engine.py"""
     print('ENGINE_STARTUP')
+    # initialize system guard before starting the feed
+    try:
+        SystemGuard.initialize_guard()
+    except Exception as e:
+        logger.warning('SystemGuard failed during initialization: {}', e)
     fo = FeedOrchestrator()
     report = fo.start()
     # Startup summary
