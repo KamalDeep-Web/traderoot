@@ -6,9 +6,9 @@ import asyncio
 
 class OrderRouter:
     """Route validated orders to a broker adapter."""
-
-    def __init__(self, broker: Any) -> None:
+    def __init__(self, broker: Any, risk_manager: Any | None = None) -> None:
         self.broker = broker
+        self.risk_manager = risk_manager
 
     async def route(self, order: Dict[str, Any]) -> Dict[str, Any]:
         """Asynchronously route order to broker and return broker response."""
@@ -36,6 +36,27 @@ class OrderRouter:
                 print(f"[OrderRouter] routing order for {order.get('symbol')} {order.get('side')} qty={order.get('quantity')}")
             except Exception:
                 pass
+
+            # perform risk validation if available
+            try:
+                if self.risk_manager is not None:
+                    allowed = True
+                    try:
+                        allowed = bool(self.risk_manager.validate_order(order))
+                    except Exception:
+                        allowed = False
+                    if not allowed:
+                        # publish a RiskRejectEvent to the bus for visibility
+                        from traderoot.events.events import RiskRejectEvent
+
+                        try:
+                            event_bus.publish(RiskRejectEvent(order=order, reason="rejected_by_risk_manager"))
+                        except Exception:
+                            pass
+                        return
+            except Exception:
+                pass
+
             resp = await self.route(order)
             # if filled, publish FillEvent
             if resp and resp.get("status") == "filled":
@@ -47,3 +68,12 @@ class OrderRouter:
 
         # subscribe the coroutine handler directly so EventBus will await it
         event_bus.subscribe(OrderEvent, _handle_order)
+
+        # also subscribe to SignalEvent so we can route strategy outputs directly
+        from traderoot.events.events import SignalEvent
+
+        async def _handle_signal(event: SignalEvent) -> None:
+            for o in getattr(event, "orders", []) or []:
+                await _handle_order(type("E", (), {"order": o}))
+
+        event_bus.subscribe(SignalEvent, _handle_signal)

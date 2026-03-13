@@ -101,25 +101,24 @@ class LiveEngine:
         except Exception:
             pass
 
-        # if no risk engine provided, add a simple passthrough from SignalEvent -> OrderEvent
+        # add a simple passthrough from SignalEvent -> OrderEvent so strategies' signals become orders
         try:
-            if self.risk_engine is None:
-                from traderoot.events.events import SignalEvent, OrderEvent
+            from traderoot.events.events import SignalEvent, OrderEvent
 
-                def _passthrough(event: SignalEvent) -> None:
-                    for o in getattr(event, "orders", []) or []:
-                        try:
-                            self.event_bus.publish(OrderEvent(order=o))
-                        except Exception:
-                            pass
+            def _passthrough(event: SignalEvent) -> None:
+                for o in getattr(event, "orders", []) or []:
+                    try:
+                        self.event_bus.publish(OrderEvent(order=o))
+                    except Exception:
+                        pass
 
-                self.event_bus.subscribe(SignalEvent, _passthrough)
+            self.event_bus.subscribe(SignalEvent, _passthrough)
         except Exception:
             pass
 
         # register order router
         try:
-            orouter = OrderRouter(self.broker)
+            orouter = OrderRouter(self.broker, risk_manager=self.risk_engine)
             orouter.register(self.event_bus)
         except Exception:
             orouter = None
@@ -209,6 +208,21 @@ class LiveEngine:
                             orders = res if isinstance(res, list) else [res]
                             for o in orders:
                                 try:
+                                    # risk check before submitting
+                                    try:
+                                        if self.risk_engine is not None:
+                                            valid = bool(self.risk_engine.validate_order(o))
+                                            if not valid:
+                                                from traderoot.events.events import RiskRejectEvent
+
+                                                try:
+                                                    self.event_bus.publish(RiskRejectEvent(order=o, reason="rejected_by_risk_manager"))
+                                                except Exception:
+                                                    pass
+                                                continue
+                                    except Exception:
+                                        pass
+
                                     resp = await orouter.route(o)
                                     try:
                                         print(f"[LiveEngine] direct handler routed order {o} -> resp={resp}")

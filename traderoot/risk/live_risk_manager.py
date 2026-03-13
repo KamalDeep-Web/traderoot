@@ -41,6 +41,13 @@ class LiveRiskManager:
                     self.event_bus.publish(evt)
                 except Exception:
                     pass
+            # keep local record for testing/inspection
+            try:
+                if not hasattr(self, "rejects"):
+                    self.rejects = []
+                self.rejects.append({"order": order, "reason": reason})
+            except Exception:
+                pass
         except Exception:
             pass
 
@@ -96,3 +103,10 @@ class LiveRiskManager:
                 self.kill_switch = True
                 # publish a risk event with no order context
                 self._publish_reject({}, "max_daily_loss_exceeded")
+
+    def register(self, event_bus: Any) -> None:
+        """Register this risk manager with an EventBus so it can publish events."""
+        try:
+            self.event_bus = event_bus
+        except Exception:
+            pass
