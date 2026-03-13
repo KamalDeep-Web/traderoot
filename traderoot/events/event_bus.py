@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Callable, DefaultDict, List, Type, Any, Optional
 import asyncio
+import itertools
 
 
 class EventBus:
@@ -15,7 +16,10 @@ class EventBus:
 
     def __init__(self) -> None:
         self.subscribers: DefaultDict[Type[Any], List[Callable[[Any], Any]]] = defaultdict(list)
-        self._queue: asyncio.Queue = asyncio.Queue()
+        # use a PriorityQueue so higher-priority events can be processed first
+        # items are (priority:int, seq:int, event:any) to keep FIFO ordering
+        self._queue: asyncio.PriorityQueue = asyncio.PriorityQueue()
+        self._seq = itertools.count()
         self._task: Optional[asyncio.Task] = None
         self._running = False
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -23,13 +27,17 @@ class EventBus:
     def subscribe(self, event_type: Type[Any], handler: Callable[[Any], Any]) -> None:
         self.subscribers[event_type].append(handler)
 
-    def publish(self, event: Any) -> None:
-        """Enqueue an event for asynchronous dispatch."""
+    def publish(self, event: Any, priority: int = 50) -> None:
+        """Enqueue an event for asynchronous dispatch.
+
+        Optional `priority` (lower integer = higher priority). Default is 50.
+        """
+        item = (int(priority), next(self._seq), event)
         # put_nowait may raise if called from a different thread than the loop.
         try:
-            self._queue.put_nowait(event)
+            self._queue.put_nowait(item)
             try:
-                print(f"[EventBus] published event {type(event).__name__}")
+                print(f"[EventBus] published event {type(event).__name__} priority={priority}")
             except Exception:
                 pass
             return
@@ -37,7 +45,7 @@ class EventBus:
             # fall back to thread-safe scheduling if loop is available
             try:
                 if self._loop is not None:
-                    self._loop.call_soon_threadsafe(self._queue.put_nowait, event)
+                    self._loop.call_soon_threadsafe(self._queue.put_nowait, item)
                     return
             except Exception:
                 pass
@@ -69,7 +77,7 @@ class EventBus:
         self._running = True
         while self._running:
             try:
-                event = await self._queue.get()
+                priority, seq, event = await self._queue.get()
             except asyncio.CancelledError:
                 break
             try:
