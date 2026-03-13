@@ -174,6 +174,17 @@ class LiveEngine:
         except Exception:
             self.performance_monitor = None
 
+        # register TradeLogger to capture order/fill/reject events
+        try:
+            from traderoot.monitor.trade_logger import TradeLogger
+            from traderoot.events.events import OrderEvent, FillEvent as _FE, RiskRejectEvent
+
+            tlog = TradeLogger(path="./logs/trades.jsonl", fmt="jsonl")
+            tlog.register(self.event_bus)
+            self.trade_logger = tlog
+        except Exception:
+            self.trade_logger = None
+
         # ensure ledger is updated on market data so equity curve is populated
         try:
             if self.ledger is not None:
