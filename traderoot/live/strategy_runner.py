@@ -75,6 +75,38 @@ class StrategyRunner:
             except Exception:
                 continue
 
+    async def execute_scheduled(self, scheduler: Any) -> None:
+        """Execute all scheduled (strategy, bar) pairs from the provided scheduler.
+
+        This pops tasks from the scheduler and invokes the strategy, publishing
+        SignalEvent for each resulting order list as in `on_market_data`.
+        """
+        from traderoot.events.events import SignalEvent
+
+        from traderoot.monitor.event_metrics import METRICS
+        import time
+
+        while True:
+            item = scheduler.pop_next() if scheduler is not None else None
+            if item is None:
+                break
+            strategy, bar = item
+            try:
+                start = time.time()
+                res = await self._invoke_strategy(strategy, bar)
+                duration_ms = int(max(0.0, (time.time() - start) * 1000.0))
+                try:
+                    METRICS.incr("scheduler_wait_ms", duration_ms)
+                except Exception:
+                    pass
+                if not res:
+                    continue
+                se = SignalEvent(orders=res)
+                if hasattr(self, "_event_bus") and self._event_bus is not None:
+                    self._event_bus.publish(se)
+            except Exception:
+                continue
+
     def shutdown(self) -> None:
         for s in self.strategies:
             try:

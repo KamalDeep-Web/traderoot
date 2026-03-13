@@ -44,6 +44,8 @@ class LiveEngine:
         # initialize event bus and register components
         from traderoot.events.event_bus import EventBus
         from traderoot.live.strategy_runner import StrategyRunner
+        from traderoot.live.symbol_router import SymbolRouter
+        from traderoot.live.strategy_scheduler import StrategyScheduler
         from traderoot.live.order_router import OrderRouter
         from traderoot.monitor.portfolio_monitor import PortfolioMonitor
 
@@ -52,17 +54,43 @@ class LiveEngine:
         # start the event bus processor
         self.event_bus.start()
 
+        # build SymbolRouter and StrategyScheduler; these are optional enhancers
+        router = SymbolRouter()
+        scheduler = StrategyScheduler()
+
         # if a StrategyRunner was provided, use it; otherwise build one from strategies
         try:
             if isinstance(self.strategy, StrategyRunner):
-                self.strategy.register(self.event_bus)
+                sr = self.strategy
+                sr.register(self.event_bus)
             else:
                 sr = StrategyRunner(strategies=self.strategies)
                 try:
                     print(f"[LiveEngine] wrapped strategies count={len(getattr(sr,'strategies',[]))}")
                 except Exception:
                     pass
-                sr.register(self.event_bus)
+                # Determine if any strategies declare subscribed symbols; if so,
+                # register them with the SymbolRouter and *do not* use the
+                # StrategyRunner's own MarketDataEvent subscription. This
+                # enables prioritized scheduling via StrategyScheduler.
+                any_registered = False
+                for s in sr.strategies:
+                    try:
+                        syms = None
+                        if hasattr(s, "symbols"):
+                            syms = getattr(s, "symbols")
+                        elif hasattr(s, "subscribed_symbols") and callable(getattr(s, "subscribed_symbols")):
+                            syms = s.subscribed_symbols()
+                        if syms:
+                            for sym in syms:
+                                router.register(sym, s)
+                            any_registered = True
+                    except Exception:
+                        continue
+
+                if not any_registered:
+                    # no symbol-based routing configured — fall back to classic behavior
+                    sr.register(self.event_bus)
         except Exception:
             pass
 
@@ -119,6 +147,40 @@ class LiveEngine:
                         pass
 
                 self.event_bus.subscribe(MarketDataEvent, _ledger_md_handler)
+        except Exception:
+            pass
+
+        # If we configured symbol routing, register a MarketDataEvent handler
+        # that routes bars through the SymbolRouter -> StrategyScheduler ->
+        # StrategyRunner.execute_scheduled flow. This keeps backward
+        # compatibility by only doing this when strategies registered symbols.
+        try:
+            from traderoot.events.events import MarketDataEvent
+
+            async def _routed_market_handler(event: MarketDataEvent) -> None:
+                bar = {"timestamp": event.timestamp, "symbol": event.symbol, "price": event.price}
+                # route to strategy for this symbol (if any)
+                try:
+                    handler = router.route(event.symbol)
+                except Exception:
+                    handler = None
+                if handler is not None:
+                    try:
+                        # priority may be exposed on strategy as `priority`
+                        pr = getattr(handler, "priority", 50)
+                        scheduler.schedule(handler, bar, priority=pr)
+                        # execute scheduled tasks immediately for now
+                        await sr.execute_scheduled(scheduler)
+                    except Exception:
+                        pass
+
+            # subscribe only if router has any registrations
+            try:
+                # quick check: router internal map
+                if len(getattr(router, "_map", {})) > 0:
+                    self.event_bus.subscribe(MarketDataEvent, _routed_market_handler)
+            except Exception:
+                pass
         except Exception:
             pass
 

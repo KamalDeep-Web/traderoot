@@ -4,6 +4,9 @@ from collections import defaultdict
 from typing import Callable, DefaultDict, List, Type, Any, Optional
 import asyncio
 import itertools
+import time
+
+from traderoot.monitor.event_metrics import METRICS
 
 
 class EventBus:
@@ -23,6 +26,10 @@ class EventBus:
         self._task: Optional[asyncio.Task] = None
         self._running = False
         self._loop: Optional[asyncio.AbstractEventLoop] = None
+        # track per-item enqueue timestamps keyed by seq id for latency measurement
+        self._enqueue_ts: dict[int, float] = {}
+        # processed timestamps for events-per-second calculation
+        self._processed_ts: list[float] = []
 
     def subscribe(self, event_type: Type[Any], handler: Callable[[Any], Any]) -> None:
         self.subscribers[event_type].append(handler)
@@ -32,12 +39,23 @@ class EventBus:
 
         Optional `priority` (lower integer = higher priority). Default is 50.
         """
-        item = (int(priority), next(self._seq), event)
+        seq = next(self._seq)
+        item = (int(priority), seq, event)
         # put_nowait may raise if called from a different thread than the loop.
         try:
+            # record enqueue timestamp for latency measurement
+            try:
+                self._enqueue_ts[seq] = time.time()
+            except Exception:
+                pass
             self._queue.put_nowait(item)
             try:
                 print(f"[EventBus] published event {type(event).__name__} priority={priority}")
+            except Exception:
+                pass
+            # increment queue size gauge
+            try:
+                METRICS.incr("queue_size", 1)
             except Exception:
                 pass
             return
@@ -45,7 +63,19 @@ class EventBus:
             # fall back to thread-safe scheduling if loop is available
             try:
                 if self._loop is not None:
-                    self._loop.call_soon_threadsafe(self._queue.put_nowait, item)
+                    # schedule put with same enqueue timestamp tracking
+                    def _put():
+                        try:
+                            self._enqueue_ts[seq] = time.time()
+                        except Exception:
+                            pass
+                        self._queue.put_nowait(item)
+
+                    self._loop.call_soon_threadsafe(_put)
+                    try:
+                        METRICS.incr("queue_size", 1)
+                    except Exception:
+                        pass
                     return
             except Exception:
                 pass
@@ -81,6 +111,35 @@ class EventBus:
             except asyncio.CancelledError:
                 break
             try:
+                # compute latency if we have enqueue timestamp
+                try:
+                    enq = self._enqueue_ts.pop(seq, None)
+                    if enq is not None:
+                        latency_ms = max(0.0, (time.time() - enq) * 1000.0)
+                        METRICS.incr("event_latency_ms", int(latency_ms))
+                except Exception:
+                    pass
+
+                # mark processed
+                try:
+                    METRICS.incr("events_processed", 1)
+                    # maintain processed timestamps and set events_per_second gauge
+                    now = time.time()
+                    self._processed_ts.append(now)
+                    # prune older than 1s
+                    cutoff = now - 1.0
+                    while self._processed_ts and self._processed_ts[0] < cutoff:
+                        self._processed_ts.pop(0)
+                    METRICS.set("events_per_second", len(self._processed_ts))
+                except Exception:
+                    pass
+
+                # decrement queue size gauge
+                try:
+                    METRICS.incr("queue_size", -1)
+                except Exception:
+                    pass
+
                 await self._dispatch(event)
             finally:
                 self._queue.task_done()
