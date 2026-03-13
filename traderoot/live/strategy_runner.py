@@ -49,3 +49,19 @@ class StrategyRunner:
                     s.on_finish()
             except Exception:
                 pass
+
+    def register(self, event_bus: Any) -> None:
+        """Register to MarketDataEvent and publish SignalEvent when strategies emit orders."""
+        from traderoot.events.events import MarketDataEvent, SignalEvent
+
+        def _handler(event: MarketDataEvent) -> None:
+            bar = {"timestamp": event.timestamp, "symbol": event.symbol, "price": event.price}
+            orders = self.on_market_data(bar)
+            if orders:
+                try:
+                    se = SignalEvent(orders=orders)
+                    event_bus.publish(se)
+                except Exception:
+                    pass
+
+        event_bus.subscribe(MarketDataEvent, _handler)

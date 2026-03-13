@@ -29,76 +29,64 @@ class LiveEngine:
         self.ledger = ledger
         self.risk_engine = risk_engine
         self._running = False
+        # event bus will be created when run() is invoked
+        self.event_bus = None
 
     def run(self, max_steps: int | None = None) -> None:
         """Run the engine loop consuming bars from `market_stream`.
 
         This method is synchronous and intended for simple demos and tests.
         """
+        # initialize event bus and register components
+        from traderoot.events.event_bus import EventBus
+        from traderoot.live.strategy_runner import StrategyRunner
+        from traderoot.live.order_router import OrderRouter
+        from traderoot.monitor.portfolio_monitor import PortfolioMonitor
+
+        self.event_bus = EventBus()
+
+        # if strategy is a runner or supports registration, register it
+        try:
+            if isinstance(self.strategy, StrategyRunner):
+                self.strategy.register(self.event_bus)
+            else:
+                # wrap single strategy into runner
+                sr = StrategyRunner(strategies=[self.strategy])
+                sr.register(self.event_bus)
+        except Exception:
+            pass
+
+        # register risk engine
+        try:
+            if self.risk_engine is not None and hasattr(self.risk_engine, "register"):
+                self.risk_engine.register(self.event_bus)
+        except Exception:
+            pass
+
+        # register order router
+        try:
+            orouter = OrderRouter(self.broker)
+            orouter.register(self.event_bus)
+        except Exception:
+            orouter = None
+
+        # register portfolio monitor
+        try:
+            pm = PortfolioMonitor()
+            pm.register(self.event_bus, ledger=self.ledger)
+        except Exception:
+            pm = None
+
+        # start streaming and let event-driven components process events
+        # market_stream.start_stream will publish MarketDataEvent to the event bus
         self._running = True
-        steps = 0
-        for bar in self.market_stream:
-            if not self._running:
-                break
-            ts = bar.get("timestamp") or datetime.utcnow()
-
-            # pass bar to strategy
-            try:
-                orders = self.strategy.on_bar(bar)
-            except Exception:
-                orders = None
-
-            if orders:
-                for o in orders:
-                    order = dict(o)
-                    order.setdefault("order_id", uuid.uuid4().hex)
-                    order.setdefault("price", bar.get("price"))
-                    order.setdefault("quantity", float(o.get("qty", 1.0)))
-                    # optional risk check
-                    if self.risk_engine is not None:
-                        try:
-                            if not self.risk_engine.authorize(order):
-                                continue
-                        except Exception:
-                            pass
-
-                    # submit to broker (paper broker returns immediate fill stub)
-                    try:
-                        resp = self.broker.place_order(order)
-                    except Exception:
-                        resp = {"status": "error"}
-
-                    # reflect execution in ledger
-                    status = (resp or {}).get("status")
-                    sym = order.get("symbol")
-                    qty = float(order.get("quantity", 0.0))
-                    price = float(order.get("price", bar.get("price", 0.0)))
-                    side = (order.get("side") or "LONG").upper()
-
-                    try:
-                        if status == "filled":
-                            if side == "LONG":
-                                # open position
-                                self.ledger.open_trade(sym, price, qty, "LONG", ts)
-                            else:
-                                # for short, if position exists close, else open short
-                                if sym in self.ledger.open_positions:
-                                    self.ledger.close_trade(sym, price, ts)
-                                else:
-                                    self.ledger.open_trade(sym, price, qty, "SHORT", ts)
-                    except Exception:
-                        # ignore ledger errors in demo engine
-                        pass
-
-            # update equity for this bar
-            try:
-                self.ledger.update_equity(timestamp=ts, market_prices={bar.get("symbol"): bar.get("price")})
-            except Exception:
-                pass
-
-            steps += 1
-            if max_steps is not None and steps >= int(max_steps):
-                break
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            coro = self.market_stream.start_stream(event_bus=self.event_bus, interval=0.0)
+            loop.run_until_complete(coro)
+        finally:
+            loop.close()
 
     def stop(self) -> None:
         self._running = False

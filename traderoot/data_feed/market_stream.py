@@ -29,19 +29,32 @@ class MarketDataStream:
     def subscribe(self, symbols: Iterable[str]) -> None:
         self._symbols = list(symbols)
 
-    async def start_stream(self, callback: Callable[[Dict[str, Any]], None | asyncio.Future], interval: float = 0.0) -> None:
-        """Start streaming stored bars to `callback`.
+    async def start_stream(self, callback: Callable[[Dict[str, Any]], None | asyncio.Future] | None = None, event_bus: Any | None = None, interval: float = 0.0) -> None:
+        """Start streaming stored bars to `callback` or publish MarketDataEvent to `event_bus`.
 
         If `interval` > 0 sleep between bars to simulate real-time.
         """
+        from traderoot.events.events import MarketDataEvent
+
         self._running = True
         for bar in self._bars:
             if not self._running:
                 break
-            if asyncio.iscoroutinefunction(callback):
-                await callback(bar)
-            else:
-                callback(bar)
+            # publish to event bus if provided
+            if event_bus is not None:
+                try:
+                    mde = MarketDataEvent(symbol=bar.get("symbol"), price=float(bar.get("price")), timestamp=bar.get("timestamp"))
+                    event_bus.publish(mde)
+                except Exception:
+                    pass
+
+            # also call callback for backward compatibility
+            if callback is not None:
+                if asyncio.iscoroutinefunction(callback):
+                    await callback(bar)
+                else:
+                    callback(bar)
+
             if interval > 0:
                 await asyncio.sleep(float(interval))
 

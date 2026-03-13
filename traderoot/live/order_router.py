@@ -24,3 +24,21 @@ class OrderRouter:
             loop = asyncio.get_event_loop()
             resp = await loop.run_in_executor(None, lambda: fn(order))
         return resp
+
+    def register(self, event_bus: Any) -> None:
+        """Subscribe to OrderEvent and route to broker, publishing FillEvent on fills."""
+        from traderoot.events.events import OrderEvent, FillEvent
+        import datetime
+
+        async def _handle_order(event: OrderEvent) -> None:
+            order = event.order
+            resp = await self.route(order)
+            # if filled, publish FillEvent
+            if resp and resp.get("status") == "filled":
+                try:
+                    fe = FillEvent(order_id=resp.get("order_id"), symbol=order.get("symbol"), quantity=float(resp.get("filled_qty", 0.0)), price=float(resp.get("fill_price", order.get("price", 0.0))), timestamp=datetime.datetime.utcnow())
+                    event_bus.publish(fe)
+                except Exception:
+                    pass
+
+        event_bus.subscribe(OrderEvent, lambda e: asyncio.create_task(_handle_order(e)))

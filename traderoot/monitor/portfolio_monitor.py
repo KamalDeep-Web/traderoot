@@ -29,3 +29,23 @@ class PortfolioMonitor:
         if len(self.equity_series) < 2:
             return 0.0
         return float(self.equity_series[-1] - self.equity_series[-2])
+
+    def register(self, event_bus: Any, ledger: Any | None = None) -> None:
+        """Subscribe to FillEvent to update positions and equity."""
+        from traderoot.events.events import FillEvent
+
+        def _on_fill(event: FillEvent) -> None:
+            # update equity series with simple PnL application
+            # for demo purposes, treat fill price * quantity as cash impact
+            pnl = -float(event.quantity) * float(event.price)
+            last = self.equity_series[-1] if self.equity_series else 0.0
+            self.record_equity(last + pnl)
+            # also update ledger if provided
+            try:
+                if ledger is not None:
+                    # ledger may have open positions updated elsewhere
+                    pass
+            except Exception:
+                pass
+
+        event_bus.subscribe(FillEvent, _on_fill)

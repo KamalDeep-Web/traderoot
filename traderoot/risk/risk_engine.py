@@ -45,3 +45,31 @@ class RiskEngine:
         signed_qty: positive for buy, negative for sell
         """
         self.positions[symbol] = float(self.positions.get(symbol, 0.0) + signed_qty)
+
+    def register(self, event_bus: Any) -> None:
+        """Subscribe to SignalEvent and publish OrderEvent or RiskRejectEvent."""
+        from traderoot.events.events import SignalEvent, OrderEvent, RiskRejectEvent
+
+        def _on_signal(event: SignalEvent) -> None:
+            for o in getattr(event, "orders", []) or []:
+                # build normalized order dict
+                order = dict(o)
+                # ensure fields: symbol, side, quantity, price
+                if "symbol" not in order:
+                    continue
+                if "quantity" not in order:
+                    order["quantity"] = float(order.get("qty", 1.0))
+                # validate
+                ok = self.validate(order, portfolio_equity=None)
+                if ok:
+                    try:
+                        event_bus.publish(OrderEvent(order=order))
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        event_bus.publish(RiskRejectEvent(order=order, reason="limit_violation"))
+                    except Exception:
+                        pass
+
+        event_bus.subscribe(SignalEvent, _on_signal)
