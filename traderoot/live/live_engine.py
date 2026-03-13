@@ -11,6 +11,7 @@ from datetime import datetime
 from typing import Any, Iterable, Optional
 import uuid
 import asyncio
+import json
 
 
 class LiveEngine:
@@ -53,6 +54,17 @@ class LiveEngine:
 
         # start the event bus processor
         self.event_bus.start()
+
+        # record run start via RunLogger
+        try:
+            from traderoot.monitor.run_logger import RunLogger
+
+            rl = RunLogger(path="./logs/run.json")
+            cfg = {"strategies": len(self.strategies), "has_broker": self.broker is not None}
+            rl.start_run(cfg)
+            self.run_logger = rl
+        except Exception:
+            self.run_logger = None
 
         # build SymbolRouter and StrategyScheduler; these are optional enhancers
         router = SymbolRouter()
@@ -313,6 +325,39 @@ class LiveEngine:
                 if q is not None:
                     try:
                         await q.join()
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            # finalize run log
+            try:
+                if getattr(self, "run_logger", None) is not None:
+                    summary = {"duration_s": None}
+                    try:
+                        # attempt to read start_ts from run logger file and compute duration
+                        try:
+                            with self.run_logger.path.open("r", encoding="utf-8") as f:
+                                data = json.load(f)
+                                start_ts = data.get("start_ts")
+                        except Exception:
+                            start_ts = None
+                        if start_ts is not None:
+                            try:
+                                summary["duration_s"] = (datetime.utcnow() - datetime.fromisoformat(start_ts)).total_seconds()
+                            except Exception:
+                                summary["duration_s"] = None
+                        else:
+                            summary["duration_s"] = None
+                    except Exception:
+                        summary["duration_s"] = None
+                    try:
+                        # include final equity if available
+                        if getattr(self, "performance_monitor", None) is not None:
+                            summary["final_equity"] = self.performance_monitor.get_equity()
+                    except Exception:
+                        pass
+                    try:
+                        self.run_logger.end_run(summary)
                     except Exception:
                         pass
             except Exception:
