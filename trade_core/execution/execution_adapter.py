@@ -5,7 +5,11 @@ while delegating to existing login helpers (`shared_lib.smartapi_login`)
 and leaving real order flows unimplemented (non-breaking).
 """
 from typing import Tuple, Optional, Dict, Any
-from loguru import logger
+try:
+    from loguru import logger
+except Exception:
+    import logging
+    logger = logging.getLogger("execution_adapter")
 
 try:
     from shared_lib.smartapi_login import auto_login
