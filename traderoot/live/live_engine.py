@@ -149,6 +149,31 @@ class LiveEngine:
         except Exception:
             self.position_manager = None
 
+        # register performance monitor to update equity on fills
+        try:
+            from traderoot.monitor.performance_monitor import PerformanceMonitor
+            from traderoot.events.events import FillEvent as _FillEvent
+
+            perf = PerformanceMonitor()
+
+            async def _perf_on_fill(event: _FillEvent) -> None:
+                try:
+                    perf.update_fill(event)
+                except Exception:
+                    pass
+
+            self.event_bus.subscribe(_FillEvent, _perf_on_fill)
+            # try to ensure perf handler runs before heavier sync handlers
+            try:
+                lst = self.event_bus.subscribers.get(_FillEvent, [])
+                if lst and lst[-1] is _perf_on_fill:
+                    lst.insert(0, lst.pop())
+            except Exception:
+                pass
+            self.performance_monitor = perf
+        except Exception:
+            self.performance_monitor = None
+
         # ensure ledger is updated on market data so equity curve is populated
         try:
             if self.ledger is not None:
@@ -271,6 +296,16 @@ class LiveEngine:
                         pass
             except Exception:
                 pass
+            try:
+                # wait for any queued events to be processed before stopping
+                q = getattr(self.event_bus, "_queue", None)
+                if q is not None:
+                    try:
+                        await q.join()
+                    except Exception:
+                        pass
+            except Exception:
+                pass
             await self.event_bus.stop()
 
     def stop(self) -> None:
@@ -285,4 +320,14 @@ class LiveEngine:
         if getattr(self, "position_manager", None) is None:
             return {}
         return self.position_manager.get_all_positions()
+
+    def get_equity_curve(self):
+        if getattr(self, "performance_monitor", None) is None:
+            return []
+        return list(getattr(self.performance_monitor, "equity_series", []))
+
+    def get_drawdown(self):
+        if getattr(self, "performance_monitor", None) is None:
+            return 0.0
+        return float(self.performance_monitor.get_drawdown())
 

@@ -33,9 +33,14 @@ class PerformanceMonitor:
         except Exception:
             return
 
-        pnl = -qty * price
-        last = self.equity_series[-1] if self.equity_series else float(self.initial_equity)
-        self.record_equity(last + pnl)
+        try:
+            pnl = -qty * price
+            last = self.equity_series[-1] if self.equity_series else float(self.initial_equity)
+            new_equity = last + pnl
+            # no debug prints in production
+            self.record_equity(new_equity)
+        except Exception:
+            return
 
     def get_equity(self) -> float:
         return float(self.equity_series[-1]) if self.equity_series else float(self.initial_equity)
