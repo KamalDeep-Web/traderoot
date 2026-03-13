@@ -37,6 +37,7 @@ class ReplayEngine:
         mode: str = "real_time",
         speed: float = 1.0,
         portfolio: Optional[Any] = None,
+        ledger: Optional[Any] = None,
         debug: bool = False,
         max_ticks: Optional[int] = None,
     ) -> None:
@@ -46,6 +47,8 @@ class ReplayEngine:
         self.mode = mode
         self.speed = float(speed) if speed > 0 else 1.0
         self.portfolio = portfolio
+        # optional TradeLedger for research/equity tracking
+        self.ledger = ledger
 
         self._records: List[Dict[str, Any]] = []
         self._thread: Optional[threading.Thread] = None
@@ -246,6 +249,19 @@ class ReplayEngine:
                 self.bus.publish(TICK_EVENT, tick)
             except Exception:
                 logger.exception("Failed to publish TICK_EVENT for %s", r)
+
+            # update attached ledger (if any) with latest market price
+            try:
+                if getattr(self, "ledger", None) is not None:
+                    # supply a simple market_prices mapping for the single tick
+                    try:
+                        self.ledger.update_equity(timestamp=ts, market_prices={r["symbol"]: r["price"]})
+                    except Exception:
+                        # ledger errors must not break replay
+                        logger.exception("Ledger update_equity failed for %s", r.get("symbol"))
+            except Exception:
+                # defensive: ignore all ledger-related exceptions
+                pass
 
             # debug publish
             logger.debug("Published tick: %s", tick)
