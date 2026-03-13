@@ -37,14 +37,21 @@ class PortfolioMonitor:
         def _on_fill(event: FillEvent) -> None:
             # update equity series with simple PnL application
             # for demo purposes, treat fill price * quantity as cash impact
+            try:
+                print(f"[PortfolioMonitor] fill received: {event.symbol} qty={event.quantity} price={event.price}")
+            except Exception:
+                pass
             pnl = -float(event.quantity) * float(event.price)
             last = self.equity_series[-1] if self.equity_series else 0.0
             self.record_equity(last + pnl)
             # also update ledger if provided
             try:
                 if ledger is not None:
-                    # ledger may have open positions updated elsewhere
-                    pass
+                    # update ledger equity with the reported fill price
+                    try:
+                        ledger.update_equity(timestamp=event.timestamp, market_prices={event.symbol: float(event.price)})
+                    except Exception:
+                        pass
             except Exception:
                 pass
 

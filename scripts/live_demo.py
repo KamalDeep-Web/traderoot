@@ -6,7 +6,7 @@ Run as: `python scripts/live_demo.py`
 from datetime import datetime
 
 from traderoot.research.strategy import Strategy
-from traderoot.live.market_data_stream import MarketDataStream
+from traderoot.data_feed.market_stream import MarketDataStream
 from traderoot.live.live_engine import LiveEngine
 from traderoot.brokers.paper_broker import PaperBroker
 from traderoot.research.trade_ledger import TradeLedger
@@ -29,16 +29,45 @@ class DemoStrategy(Strategy):
 
 
 def main() -> None:
-    # generate simple price walk
+    # generate simple price walk (use data_feed MarketDataStream which supports async start_stream)
     mds = MarketDataStream()
-    stream = mds.from_price_walk(symbol="DEMO", start_price=100.0, steps=10, vol=1.0, seed=42)
+    mds.load_price_walk(symbol="DEMO", start_price=100.0, steps=10, vol=1.0, seed=42)
+
+    # define two simple demo strategies
+    class MomentumStrategy(Strategy):
+        def __init__(self, **p):
+            super().__init__(**p)
+            self.prev = None
+
+        def on_bar(self, bar):
+            price = float(bar.get("price"))
+            if self.prev is None:
+                self.prev = price
+                return [{"symbol": bar.get("symbol"), "side": "BUY", "qty": 1.0, "price": price}]
+            self.prev = price
+            return None
+
+    class MeanReversionStrategy(Strategy):
+        def __init__(self, **p):
+            super().__init__(**p)
+            self.count = 0
+
+        def on_bar(self, bar):
+            self.count += 1
+            price = float(bar.get("price"))
+            # sell on second bar for demo
+            if self.count == 2:
+                return [{"symbol": bar.get("symbol"), "side": "SELL", "qty": 1.0, "price": price}]
+            return None
 
     strategy = DemoStrategy()
     broker = PaperBroker()
     ledger = TradeLedger(initial_capital=10000.0)
 
-    engine = LiveEngine(strategy=strategy, market_stream=stream, broker=broker, ledger=ledger)
-    engine.run()
+    # run engine with two strategies concurrently
+    engine = LiveEngine(strategies=[MomentumStrategy(), MeanReversionStrategy()], market_stream=mds, broker=broker, ledger=ledger)
+    import asyncio
+    asyncio.run(engine.run())
 
     print("Equity curve:")
     for t, e in zip(ledger.timestamps, ledger.equity_curve):

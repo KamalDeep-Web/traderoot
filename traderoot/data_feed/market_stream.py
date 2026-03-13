@@ -29,7 +29,7 @@ class MarketDataStream:
     def subscribe(self, symbols: Iterable[str]) -> None:
         self._symbols = list(symbols)
 
-    async def start_stream(self, callback: Callable[[Dict[str, Any]], None | asyncio.Future] | None = None, event_bus: Any | None = None, interval: float = 0.0) -> None:
+    async def start_stream(self, callback: Callable[[Dict[str, Any]], None | asyncio.Future] | None = None, event_bus: Any | None = None, interval: float = 0.0, max_steps: int | None = None) -> None:
         """Start streaming stored bars to `callback` or publish MarketDataEvent to `event_bus`.
 
         If `interval` > 0 sleep between bars to simulate real-time.
@@ -37,8 +37,11 @@ class MarketDataStream:
         from traderoot.events.events import MarketDataEvent
 
         self._running = True
+        count = 0
         for bar in self._bars:
             if not self._running:
+                break
+            if max_steps is not None and count >= int(max_steps):
                 break
             # publish to event bus if provided
             if event_bus is not None:
@@ -57,6 +60,10 @@ class MarketDataStream:
 
             if interval > 0:
                 await asyncio.sleep(float(interval))
+            else:
+                # yield control to allow background tasks (EventBus) to process
+                await asyncio.sleep(0)
+            count += 1
 
     def stop(self) -> None:
         self._running = False
@@ -73,21 +80,4 @@ class MarketDataStream:
 
     def set_bars(self, bars: Iterable[Dict[str, Any]]) -> None:
         self._bars = list(bars)
-"""Market stream connectors for websocket and streaming APIs.
 
-This module will manage subscriptions, parsing and dispatch of live ticks.
-"""
-
-from __future__ import annotations
-
-from typing import Any
-
-
-class MarketStream:
-    def connect(self, endpoint: str) -> None:
-        """Connect to the market data endpoint."""
-        raise NotImplementedError
-
-    def subscribe(self, symbol: str) -> None:
-        """Subscribe to a symbol's tick/candle stream."""
-        raise NotImplementedError

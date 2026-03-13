@@ -122,13 +122,15 @@ class OrderManager:
         # forward to execution adapter (import at call-time so tests can monkeypatch)
         # Prefer using a backtest execution model when available (deterministic, configurable)
         resp = None
-        try:
-            from trade_core.backtest.execution_model import ExecutionModel, ExecutionConfig
 
-            cfg = ExecutionConfig()
-            model = ExecutionModel(cfg)
+        # Prefer a live execution adapter (allows tests to monkeypatch the adapter
+        # on the trading engine module). If adapter exists and exposes
+        # `place_order_placeholder`, use it and return its response. Otherwise
+        # fall back to the (deterministic) backtest ExecutionModel when present.
+        try:
+            ex_adapter = _get_execution_adapter()
         except Exception:
-            model = None
+            ex_adapter = None
 
         # mark as SENT by default for market orders
         with self._lock:
@@ -136,6 +138,33 @@ class OrderManager:
             if o:
                 o.status = "SENT"
                 o.updated_at = datetime.now(timezone.utc)
+
+        # If an adapter is available prefer it over the backtest model
+        if ex_adapter is not None:
+            fn = getattr(ex_adapter, "place_order_placeholder", None)
+            if fn is not None:
+                try:
+                    resp = fn({"symbol": symbol, "quantity": quantity, "price": price, "side": side_u, "order_id": order_id})
+                except Exception as e:
+                    logger.exception("Execution adapter raised: %s", e)
+                    resp = {"status": "error", "error": str(e)}
+
+                # update status to SENT unless adapter returned error
+                with self._lock:
+                    o = self._orders.get(order_id)
+                    if o:
+                        o.status = "SENT" if resp and resp.get("status") not in ("error",) else "REJECTED"
+                        o.updated_at = datetime.now(timezone.utc)
+
+                return {"order_id": order_id, "status": o.status if o else "unknown", "resp": resp}
+
+        try:
+            from trade_core.backtest.execution_model import ExecutionModel, ExecutionConfig
+
+            cfg = ExecutionConfig()
+            model = ExecutionModel(cfg)
+        except Exception:
+            model = None
 
         if model is not None:
             # Simulate execution using the model and emit fill events per returned fill

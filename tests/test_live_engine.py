@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 
-from traderoot.live.market_data_stream import MarketDataStream
+from traderoot.data_feed.market_stream import MarketDataStream
 from traderoot.live.live_engine import LiveEngine
 from traderoot.research.strategy import Strategy
 from traderoot.brokers.paper_broker import PaperBroker
@@ -28,6 +28,6 @@ def test_live_engine_runs_event_loop():
     broker = PaperBroker(starting_cash=10000.0)
     ledger = TradeLedger(initial_capital=10000.0)
     engine = LiveEngine(strategy=strategy, market_stream=mds, broker=broker, ledger=ledger)
-    # run sync for a couple steps
-    engine.run(max_steps=3)
+    # run async engine for a couple steps
+    asyncio.run(engine.run(max_steps=3))
     assert len(ledger.equity_curve) >= 1

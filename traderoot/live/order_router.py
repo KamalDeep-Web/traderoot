@@ -32,6 +32,10 @@ class OrderRouter:
 
         async def _handle_order(event: OrderEvent) -> None:
             order = event.order
+            try:
+                print(f"[OrderRouter] routing order for {order.get('symbol')} {order.get('side')} qty={order.get('quantity')}")
+            except Exception:
+                pass
             resp = await self.route(order)
             # if filled, publish FillEvent
             if resp and resp.get("status") == "filled":
@@ -41,4 +45,5 @@ class OrderRouter:
                 except Exception:
                     pass
 
-        event_bus.subscribe(OrderEvent, lambda e: asyncio.create_task(_handle_order(e)))
+        # subscribe the coroutine handler directly so EventBus will await it
+        event_bus.subscribe(OrderEvent, _handle_order)

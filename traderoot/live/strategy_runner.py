@@ -8,6 +8,7 @@ and driven from a single event source.
 from __future__ import annotations
 
 from typing import Any, Dict, Iterable, List, Optional
+import asyncio
 
 
 class StrategyRunner:
@@ -24,23 +25,55 @@ class StrategyRunner:
             except Exception:
                 pass
 
-    def on_market_data(self, bar: Dict[str, Any]) -> List[Dict[str, Any]]:
-        """Dispatch a market bar to all strategies and collect orders.
-
-        Returns a flat list of orders produced by strategies.
-        """
-        orders: List[Dict[str, Any]] = []
-        for s in self.strategies:
-            try:
+    async def _invoke_strategy(self, s: Any, bar: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
+        try:
+            if asyncio.iscoroutinefunction(getattr(s, "on_bar", None)):
+                res = await s.on_bar(bar)
+            else:
+                # call synchronously (strategies should be fast); avoid executor complexity in tests
                 res = s.on_bar(bar)
-                if res:
-                    if isinstance(res, list):
-                        orders.extend(res)
-                    else:
-                        orders.append(res)
+            try:
+                print(f"[StrategyRunner] strategy {getattr(s,'__class__',None).__name__} returned {res}")
+            except Exception:
+                pass
+            if res:
+                # normalize to list
+                return res if isinstance(res, list) else [res]
+        except Exception:
+            return None
+
+    async def on_market_data(self, bar: Dict[str, Any]) -> None:
+        """Async handler that dispatches `bar` to all strategies concurrently.
+
+        Each strategy's returned orders (if any) are published as a separate
+        `SignalEvent` by this runner's registered event bus.
+        """
+        from traderoot.events.events import SignalEvent
+
+        # concurrently invoke all strategies
+        tasks = [self._invoke_strategy(s, bar) for s in self.strategies]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+
+        # for each strategy result, publish a SignalEvent with that strategy's orders
+        for res in results:
+            if isinstance(res, Exception) or res is None:
+                continue
+            # res is a list of order dicts
+            try:
+                try:
+                    print(f"[StrategyRunner] preparing to publish SignalEvent; _event_bus_present={hasattr(self,'_event_bus') and self._event_bus is not None}")
+                except Exception:
+                    pass
+                se = SignalEvent(orders=res)
+                # event_bus may be injected when register() is called
+                if hasattr(self, "_event_bus") and self._event_bus is not None:
+                    try:
+                        print(f"[StrategyRunner] publishing SignalEvent for {len(res)} orders")
+                    except Exception:
+                        pass
+                    self._event_bus.publish(se)
             except Exception:
                 continue
-        return orders
 
     def shutdown(self) -> None:
         for s in self.strategies:
@@ -53,15 +86,22 @@ class StrategyRunner:
     def register(self, event_bus: Any) -> None:
         """Register to MarketDataEvent and publish SignalEvent when strategies emit orders."""
         from traderoot.events.events import MarketDataEvent, SignalEvent
+        # store event_bus for publishing inside async handlers
+        self._event_bus = event_bus
 
-        def _handler(event: MarketDataEvent) -> None:
+        async def _handler(event: MarketDataEvent) -> None:
             bar = {"timestamp": event.timestamp, "symbol": event.symbol, "price": event.price}
-            orders = self.on_market_data(bar)
-            if orders:
-                try:
-                    se = SignalEvent(orders=orders)
-                    event_bus.publish(se)
-                except Exception:
-                    pass
+            try:
+                # debug: indicate market data received
+                print(f"[StrategyRunner] received market data for {bar.get('symbol')} at {bar.get('timestamp')}")
+            except Exception:
+                pass
+            await self.on_market_data(bar)
 
         event_bus.subscribe(MarketDataEvent, _handler)
+        try:
+            # debug: report subscriber registration
+            cnt = len(getattr(event_bus, "subscribers", {}).get(MarketDataEvent, []))
+            print(f"[StrategyRunner] registered handler for MarketDataEvent, total={cnt}")
+        except Exception:
+            pass

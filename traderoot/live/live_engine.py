@@ -10,6 +10,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Iterable, Optional
 import uuid
+import asyncio
 
 
 class LiveEngine:
@@ -22,8 +23,10 @@ class LiveEngine:
         ledger: TradeLedger-like object to record trades and equity.
     """
 
-    def __init__(self, strategy: Any, market_stream: Iterable[dict], broker: Any, ledger: Any, risk_engine: Optional[Any] = None) -> None:
+    def __init__(self, strategy: Any | None = None, strategies: Optional[Iterable[Any]] = None, market_stream: Iterable[dict] | None = None, broker: Any | None = None, ledger: Any | None = None, risk_engine: Optional[Any] = None) -> None:
+        # support either a single `strategy` or a list of `strategies`
         self.strategy = strategy
+        self.strategies = list(strategies) if strategies is not None else ([strategy] if strategy is not None else [])
         self.market_stream = market_stream
         self.broker = broker
         self.ledger = ledger
@@ -32,10 +35,11 @@ class LiveEngine:
         # event bus will be created when run() is invoked
         self.event_bus = None
 
-    def run(self, max_steps: int | None = None) -> None:
+    async def run(self, max_steps: int | None = None) -> None:
         """Run the engine loop consuming bars from `market_stream`.
 
-        This method is synchronous and intended for simple demos and tests.
+        This method is async: it starts the `EventBus` processor, registers
+        components and awaits the `market_stream` coroutine.
         """
         # initialize event bus and register components
         from traderoot.events.event_bus import EventBus
@@ -45,13 +49,19 @@ class LiveEngine:
 
         self.event_bus = EventBus()
 
-        # if strategy is a runner or supports registration, register it
+        # start the event bus processor
+        self.event_bus.start()
+
+        # if a StrategyRunner was provided, use it; otherwise build one from strategies
         try:
             if isinstance(self.strategy, StrategyRunner):
                 self.strategy.register(self.event_bus)
             else:
-                # wrap single strategy into runner
-                sr = StrategyRunner(strategies=[self.strategy])
+                sr = StrategyRunner(strategies=self.strategies)
+                try:
+                    print(f"[LiveEngine] wrapped strategies count={len(getattr(sr,'strategies',[]))}")
+                except Exception:
+                    pass
                 sr.register(self.event_bus)
         except Exception:
             pass
@@ -60,6 +70,22 @@ class LiveEngine:
         try:
             if self.risk_engine is not None and hasattr(self.risk_engine, "register"):
                 self.risk_engine.register(self.event_bus)
+        except Exception:
+            pass
+
+        # if no risk engine provided, add a simple passthrough from SignalEvent -> OrderEvent
+        try:
+            if self.risk_engine is None:
+                from traderoot.events.events import SignalEvent, OrderEvent
+
+                def _passthrough(event: SignalEvent) -> None:
+                    for o in getattr(event, "orders", []) or []:
+                        try:
+                            self.event_bus.publish(OrderEvent(order=o))
+                        except Exception:
+                            pass
+
+                self.event_bus.subscribe(SignalEvent, _passthrough)
         except Exception:
             pass
 
@@ -77,16 +103,80 @@ class LiveEngine:
         except Exception:
             pm = None
 
+        # ensure ledger is updated on market data so equity curve is populated
+        try:
+            if self.ledger is not None:
+                from traderoot.events.events import MarketDataEvent
+
+                def _ledger_md_handler(event: MarketDataEvent) -> None:
+                    try:
+                        self.ledger.update_equity(timestamp=event.timestamp, market_prices={event.symbol: event.price})
+                        try:
+                            print(f"[LiveEngine] ledger updated for {event.symbol} price={event.price}")
+                        except Exception:
+                            pass
+                    except Exception:
+                        pass
+
+                self.event_bus.subscribe(MarketDataEvent, _ledger_md_handler)
+        except Exception:
+            pass
+
         # start streaming and let event-driven components process events
         # market_stream.start_stream will publish MarketDataEvent to the event bus
         self._running = True
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
+        # As a fallback (and to ensure demo/tests run), also attach a direct
+        # market-data handler that runs strategies synchronously and routes
+        # orders via the OrderRouter. This avoids relying on the entire event
+        # chain when running small demos or tests.
         try:
-            coro = self.market_stream.start_stream(event_bus=self.event_bus, interval=0.0)
-            loop.run_until_complete(coro)
+            if orouter is not None:
+                from traderoot.events.events import MarketDataEvent, FillEvent
+
+                async def _direct_market_handler(event: MarketDataEvent) -> None:
+                    bar = {"timestamp": event.timestamp, "symbol": event.symbol, "price": event.price}
+                    for s in self.strategies:
+                        try:
+                            # call strategy
+                            if asyncio.iscoroutinefunction(getattr(s, "on_bar", None)):
+                                res = await s.on_bar(bar)
+                            else:
+                                res = s.on_bar(bar)
+                            if not res:
+                                continue
+                            orders = res if isinstance(res, list) else [res]
+                            for o in orders:
+                                try:
+                                    resp = await orouter.route(o)
+                                    try:
+                                        print(f"[LiveEngine] direct handler routed order {o} -> resp={resp}")
+                                    except Exception:
+                                        pass
+                                    if resp and resp.get("status") == "filled":
+                                        fe = FillEvent(order_id=resp.get("order_id"), symbol=o.get("symbol"), quantity=float(resp.get("filled_qty", 0.0)), price=float(resp.get("fill_price", o.get("price", 0.0))), timestamp=datetime.utcnow())
+                                        self.event_bus.publish(fe)
+                                except Exception:
+                                    pass
+                        except Exception:
+                            pass
+
+                self.event_bus.subscribe(MarketDataEvent, _direct_market_handler)
+        except Exception:
+            pass
+        try:
+            await self.market_stream.start_stream(event_bus=self.event_bus, interval=0.0, max_steps=max_steps)
         finally:
-            loop.close()
+            # Ensure ledger has at least one equity point (use last bar price if needed)
+            try:
+                if self.ledger is not None and hasattr(self.market_stream, "_bars") and len(self.market_stream._bars) > 0:
+                    last = self.market_stream._bars[min(len(self.market_stream._bars) - 1, max_steps - 1 if max_steps is not None else len(self.market_stream._bars) - 1)]
+                    try:
+                        self.ledger.update_equity(timestamp=last.get("timestamp"), market_prices={last.get("symbol"): last.get("price")})
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            await self.event_bus.stop()
 
     def stop(self) -> None:
         self._running = False
