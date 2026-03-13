@@ -130,6 +130,25 @@ class LiveEngine:
         except Exception:
             pm = None
 
+        # register live position manager to update on fills
+        try:
+            from traderoot.portfolio.live_position_manager import LivePositionManager
+            from traderoot.events.events import FillEvent
+
+            pmgr = LivePositionManager()
+
+            def _on_fill(event: FillEvent) -> None:
+                try:
+                    pmgr.update_fill(event)
+                except Exception:
+                    pass
+
+            self.event_bus.subscribe(FillEvent, _on_fill)
+            # keep reference for external access
+            self.position_manager = pmgr
+        except Exception:
+            self.position_manager = None
+
         # ensure ledger is updated on market data so equity curve is populated
         try:
             if self.ledger is not None:
@@ -256,4 +275,14 @@ class LiveEngine:
 
     def stop(self) -> None:
         self._running = False
+
+    def get_position(self, symbol: str):
+        if getattr(self, "position_manager", None) is None:
+            return None
+        return self.position_manager.get_position(symbol)
+
+    def get_all_positions(self):
+        if getattr(self, "position_manager", None) is None:
+            return {}
+        return self.position_manager.get_all_positions()
 

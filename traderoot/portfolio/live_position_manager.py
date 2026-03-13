@@ -116,3 +116,19 @@ class LivePositionManager:
             "realized_pnl": float(pos.realized_pnl),
             "unrealized_pnl": float(unrealized),
         }
+
+    def get_all_positions(self) -> Dict[str, Dict[str, Any]]:
+        """Return all tracked positions as a mapping symbol -> position snapshot."""
+        out: Dict[str, Dict[str, Any]] = {}
+        for sym, pos in self._positions.items():
+            try:
+                unrealized = (pos.last_price - pos.avg_price) * pos.quantity
+            except Exception:
+                unrealized = 0.0
+            out[sym] = {
+                "quantity": float(pos.quantity),
+                "avg_price": float(pos.avg_price),
+                "realized_pnl": float(pos.realized_pnl),
+                "unrealized_pnl": float(unrealized),
+            }
+        return out
