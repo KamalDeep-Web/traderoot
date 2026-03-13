@@ -1,19 +1,33 @@
 """Broker interface abstraction for live/paper execution.
 
-Define a standard interface for placing and cancelling orders so different
-connectors can be swapped without changing higher-level logic.
+Defines the standard methods expected from broker connectors used by the
+LiveTradingEngine and OrderRouter.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from abc import ABC, abstractmethod
+from typing import Any, Dict, List
 
 
-class BrokerInterface:
-    def place_order(self, order: dict) -> dict:
-        """Place an order and return execution stub/confirmation."""
-        raise NotImplementedError
+class BrokerInterface(ABC):
+    @abstractmethod
+    def connect(self) -> None:
+        pass
 
+    @abstractmethod
+    def submit_order(self, order: Dict[str, Any]) -> Dict[str, Any]:
+        """Submit an order and return execution/confirmation."""
+
+    @abstractmethod
     def cancel_order(self, order_id: str) -> bool:
-        """Cancel an outstanding order."""
-        raise NotImplementedError
+        pass
+
+    @abstractmethod
+    def get_positions(self) -> Dict[str, float]:
+        pass
+
+    @abstractmethod
+    def get_account_equity(self) -> float:
+        pass
+

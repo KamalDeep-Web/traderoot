@@ -1,20 +1,51 @@
 """Strategy runner for live trading.
 
-This module will bridge Strategy instances to the LiveEngine event loop,
-manage per-strategy state, and submit orders via the Order Router.
+Manages lifecycle of strategy instances and exposes a simple `on_market_data`
+handler used by the LiveTradingEngine. Multiple strategies can be registered
+and driven from a single event source.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Dict, Iterable, List, Optional
 
 
 class StrategyRunner:
-    def __init__(self, strategy: Any, broker: Any, risk_engine: Any) -> None:
-        self.strategy = strategy
-        self.broker = broker
-        self.risk_engine = risk_engine
+    """Manage one or more strategy instances and dispatch market data to them."""
 
-    def on_tick(self, tick: dict) -> None:
-        """Process an incoming market tick for the attached strategy."""
-        raise NotImplementedError
+    def __init__(self, strategies: Optional[Iterable[Any]] = None) -> None:
+        self.strategies: List[Any] = list(strategies) if strategies is not None else []
+
+    def initialize_strategies(self) -> None:
+        for s in self.strategies:
+            try:
+                if hasattr(s, "on_start"):
+                    s.on_start()
+            except Exception:
+                pass
+
+    def on_market_data(self, bar: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Dispatch a market bar to all strategies and collect orders.
+
+        Returns a flat list of orders produced by strategies.
+        """
+        orders: List[Dict[str, Any]] = []
+        for s in self.strategies:
+            try:
+                res = s.on_bar(bar)
+                if res:
+                    if isinstance(res, list):
+                        orders.extend(res)
+                    else:
+                        orders.append(res)
+            except Exception:
+                continue
+        return orders
+
+    def shutdown(self) -> None:
+        for s in self.strategies:
+            try:
+                if hasattr(s, "on_finish"):
+                    s.on_finish()
+            except Exception:
+                pass
