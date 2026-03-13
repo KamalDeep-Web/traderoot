@@ -81,8 +81,10 @@ class TradeLogger:
 
     def register(self, event_bus: Any) -> None:
         """Subscribe to OrderEvent, FillEvent, RiskRejectEvent on given EventBus."""
+        """Subscribe to OrderEvent, FillEvent, RiskRejectEvent, TradeSuggestionEvent on given EventBus."""
         try:
             from traderoot.events.events import OrderEvent, FillEvent, RiskRejectEvent
+            from traderoot.events.events import TradeSuggestionEvent, MissedTradeEvent
 
             def _on_order(ev: OrderEvent) -> None:
                 try:
@@ -102,8 +104,26 @@ class TradeLogger:
                 except Exception:
                     pass
 
+            def _on_suggestion(ev: TradeSuggestionEvent) -> None:
+                try:
+                    self.log_event(ev)
+                except Exception:
+                    pass
+
+            def _on_missed(ev: MissedTradeEvent) -> None:
+                try:
+                    self.log_event(ev)
+                except Exception:
+                    pass
+
             event_bus.subscribe(OrderEvent, _on_order)
             event_bus.subscribe(FillEvent, _on_fill)
             event_bus.subscribe(RiskRejectEvent, _on_reject)
+            event_bus.subscribe(TradeSuggestionEvent, _on_suggestion)
+            event_bus.subscribe(MissedTradeEvent, _on_missed)
+            try:
+                print(f"[TradeLogger] subscribed handlers: OrderEvent->_on_order, FillEvent->_on_fill, RiskRejectEvent->_on_reject, TradeSuggestionEvent->_on_suggestion, MissedTradeEvent->_on_missed")
+            except Exception:
+                pass
         except Exception:
             pass

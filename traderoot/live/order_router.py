@@ -6,9 +6,10 @@ import asyncio
 
 class OrderRouter:
     """Route validated orders to a broker adapter."""
-    def __init__(self, broker: Any, risk_manager: Any | None = None) -> None:
+    def __init__(self, broker: Any, risk_manager: Any | None = None, portfolio_allocator: Any | None = None) -> None:
         self.broker = broker
         self.risk_manager = risk_manager
+        self.portfolio_allocator = portfolio_allocator
 
     async def route(self, order: Dict[str, Any]) -> Dict[str, Any]:
         """Asynchronously route order to broker and return broker response."""
@@ -32,8 +33,48 @@ class OrderRouter:
 
         async def _handle_order(event: OrderEvent) -> None:
             order = event.order
+            # Enforce that orders must be approved by the risk subsystem
+            try:
+                approved = bool(getattr(event, "approved", False))
+            except Exception:
+                approved = False
+            # Only honor manual-origin orders for execution. Auto-published
+            # orders/suggestions must not be executed automatically in manual mode.
+            origin = getattr(event, "origin", None)
+            if origin != "manual_user":
+                # publish a RiskRejectEvent or log for visibility and skip routing
+                try:
+                    from traderoot.events.events import RiskRejectEvent
+
+                    event_bus.publish(RiskRejectEvent(order=order, reason="not_manual_origin"))
+                except Exception:
+                    pass
+                return
+
+            # normalize order keys to support both 'qty' and 'quantity'
+            try:
+                order = dict(order) if isinstance(order, dict) else order
+                if isinstance(order, dict):
+                    if "quantity" not in order and "qty" in order:
+                        order["quantity"] = order.get("qty")
+                    if "qty" not in order and "quantity" in order:
+                        order["qty"] = order.get("quantity")
+            except Exception:
+                pass
+
             try:
                 print(f"[OrderRouter] routing order for {order.get('symbol')} {order.get('side')} qty={order.get('quantity')}")
+            except Exception:
+                pass
+
+            # apply portfolio allocation scaling before risk validation
+            try:
+                strategy_name = order.get("strategy") if isinstance(order, dict) else None
+                if strategy_name and self.portfolio_allocator is not None:
+                    try:
+                        order = self.portfolio_allocator.adjust_order_size(strategy_name, order)
+                    except Exception:
+                        pass
             except Exception:
                 pass
 
@@ -69,11 +110,6 @@ class OrderRouter:
         # subscribe the coroutine handler directly so EventBus will await it
         event_bus.subscribe(OrderEvent, _handle_order)
 
-        # also subscribe to SignalEvent so we can route strategy outputs directly
-        from traderoot.events.events import SignalEvent
-
-        async def _handle_signal(event: SignalEvent) -> None:
-            for o in getattr(event, "orders", []) or []:
-                await _handle_order(type("E", (), {"order": o}))
-
-        event_bus.subscribe(SignalEvent, _handle_signal)
+        # We do NOT subscribe to SignalEvent to prevent automatic routing
+        # of strategy outputs. Trade suggestions should be produced by the
+        # RiskManager as `TradeSuggestionEvent` and require manual execution.

@@ -12,6 +12,7 @@ from typing import Any, Iterable, Optional
 import uuid
 import asyncio
 import json
+import logging
 
 
 class LiveEngine:
@@ -24,7 +25,7 @@ class LiveEngine:
         ledger: TradeLedger-like object to record trades and equity.
     """
 
-    def __init__(self, strategy: Any | None = None, strategies: Optional[Iterable[Any]] = None, market_stream: Iterable[dict] | None = None, broker: Any | None = None, ledger: Any | None = None, risk_engine: Optional[Any] = None) -> None:
+    def __init__(self, strategy: Any | None = None, strategies: Optional[Iterable[Any]] = None, market_stream: Iterable[dict] | None = None, broker: Any | None = None, ledger: Any | None = None, risk_engine: Optional[Any] = None, portfolio_allocator: Any | None = None) -> None:
         # support either a single `strategy` or a list of `strategies`
         self.strategy = strategy
         self.strategies = list(strategies) if strategies is not None else ([strategy] if strategy is not None else [])
@@ -32,6 +33,7 @@ class LiveEngine:
         self.broker = broker
         self.ledger = ledger
         self.risk_engine = risk_engine
+        self.portfolio_allocator = portfolio_allocator
         self._running = False
         # event bus will be created when run() is invoked
         self.event_bus = None
@@ -54,6 +56,22 @@ class LiveEngine:
 
         # start the event bus processor
         self.event_bus.start()
+
+        # load engine settings (control fallbacks, passthroughs)
+        try:
+            from traderoot.config.config_loader import load_config
+
+            _settings = load_config()
+        except Exception:
+            _settings = None
+
+        engine_cfg = getattr(_settings, "engine", None)
+        allow_direct_market_handler = bool(getattr(engine_cfg, "allow_direct_market_handler", False)) if engine_cfg is not None else False
+        enable_signal_to_order_passthrough = bool(getattr(engine_cfg, "enable_signal_to_order_passthrough", False)) if engine_cfg is not None else False
+
+        # structured logger
+        logger = logging.getLogger("traderoot.live")
+
 
         # record run start via RunLogger
         try:
@@ -81,7 +99,7 @@ class LiveEngine:
                 self.strategy_manager = None
             else:
                 # create a StrategyManager and register any provided strategies
-                manager = StrategyManager()
+                manager = StrategyManager(allocator=self.portfolio_allocator)
                 for s in self.strategies:
                     try:
                         manager.register_strategy(None, s)
@@ -132,17 +150,39 @@ class LiveEngine:
             def _passthrough(event: SignalEvent) -> None:
                 for o in getattr(event, "orders", []) or []:
                     try:
-                        self.event_bus.publish(OrderEvent(order=o))
+                        # If other subscribers exist for SignalEvent (e.g. OrderRouter),
+                        # prefer those handlers and avoid publishing a duplicate suggestion.
+                        try:
+                            handlers = self.event_bus.subscribers.get(SignalEvent, [])
+                        except Exception:
+                            handlers = []
+                        other_handlers = [h for h in handlers if h is not _passthrough]
+                        if other_handlers:
+                            continue
+                        # publish a TradeSuggestionEvent only if passthrough explicitly enabled
+                        if enable_signal_to_order_passthrough:
+                            try:
+                                from traderoot.events.events import TradeSuggestionEvent
+
+                                ts = float(o.get("price", o.get("limit_price", 0.0)) or 0.0)
+                            except Exception:
+                                ts = 0.0
+                            try:
+                                sug = TradeSuggestionEvent(symbol=o.get("symbol"), side=o.get("side", "BUY"), entry_price=ts, quantity=float(o.get("quantity", o.get("qty", 0.0)) or 0.0), stop_loss=o.get("stop_loss"), target_price=o.get("target_price"), strategy_name=o.get("strategy"))
+                                self.event_bus.publish(sug)
+                            except Exception:
+                                pass
                     except Exception:
                         pass
 
-            self.event_bus.subscribe(SignalEvent, _passthrough)
+            if enable_signal_to_order_passthrough:
+                self.event_bus.subscribe(SignalEvent, _passthrough)
         except Exception:
             pass
 
         # register order router
         try:
-            orouter = OrderRouter(self.broker, risk_manager=self.risk_engine)
+            orouter = OrderRouter(self.broker, risk_manager=self.risk_engine, portfolio_allocator=self.portfolio_allocator)
             orouter.register(self.event_bus)
         except Exception:
             orouter = None
@@ -170,6 +210,24 @@ class LiveEngine:
             self.event_bus.subscribe(FillEvent, _on_fill)
             # keep reference for external access
             self.position_manager = pmgr
+            # expose a helper for risk manager to query positions
+            try:
+                if self.risk_engine is not None:
+                    def _pos_get(sym: str):
+                        try:
+                            p = self.get_position(sym)
+                            if isinstance(p, dict):
+                                return float(p.get("quantity", p.get("qty", 0.0)) or 0.0)
+                            return float(p or 0.0)
+                        except Exception:
+                            return 0.0
+
+                    try:
+                        self.risk_engine.get_position = _pos_get
+                    except Exception:
+                        pass
+            except Exception:
+                pass
         except Exception:
             self.position_manager = None
 
@@ -195,6 +253,15 @@ class LiveEngine:
             except Exception:
                 pass
             self.performance_monitor = perf
+            # expose portfolio equity getter to risk manager
+            try:
+                if self.risk_engine is not None:
+                    try:
+                        self.risk_engine.get_portfolio_equity = lambda: float(perf.get_equity())
+                    except Exception:
+                        pass
+            except Exception:
+                pass
         except Exception:
             self.performance_monitor = None
 
@@ -208,6 +275,23 @@ class LiveEngine:
             self.trade_logger = tlog
         except Exception:
             self.trade_logger = None
+
+        # register SuggestionMonitor to track missed trades and validity
+        try:
+            from traderoot.monitor.suggestion_monitor import SuggestionMonitor
+
+            sm = SuggestionMonitor()
+            try:
+                sm.register(self.event_bus)
+                self.suggestion_monitor = sm
+                try:
+                    print("[LiveEngine] SuggestionMonitor registered")
+                except Exception:
+                    pass
+            except Exception:
+                self.suggestion_monitor = None
+        except Exception:
+            self.suggestion_monitor = None
 
         # ensure ledger is updated on market data so equity curve is populated
         try:
@@ -265,19 +349,17 @@ class LiveEngine:
         # start streaming and let event-driven components process events
         # market_stream.start_stream will publish MarketDataEvent to the event bus
         self._running = True
-        # As a fallback (and to ensure demo/tests run), also attach a direct
-        # market-data handler that runs strategies synchronously and routes
-        # orders via the OrderRouter. This avoids relying on the entire event
-        # chain when running small demos or tests.
+        # Optionally attach a direct market-data handler that runs strategies
+        # synchronously and routes orders via the OrderRouter. Disabled by
+        # default to preserve the event-driven pipeline; enable via config.
         try:
-            if orouter is not None:
+            if orouter is not None and allow_direct_market_handler:
                 from traderoot.events.events import MarketDataEvent, FillEvent
 
                 async def _direct_market_handler(event: MarketDataEvent) -> None:
                     bar = {"timestamp": event.timestamp, "symbol": event.symbol, "price": event.price}
                     for s in self.strategies:
                         try:
-                            # call strategy
                             if asyncio.iscoroutinefunction(getattr(s, "on_bar", None)):
                                 res = await s.on_bar(bar)
                             else:
@@ -304,7 +386,7 @@ class LiveEngine:
 
                                     resp = await orouter.route(o)
                                     try:
-                                        print(f"[LiveEngine] direct handler routed order {o} -> resp={resp}")
+                                        logger.info("direct_market_handler routed order", extra={"order": o, "resp": resp})
                                     except Exception:
                                         pass
                                     if resp and resp.get("status") == "filled":
@@ -318,6 +400,91 @@ class LiveEngine:
                 self.event_bus.subscribe(MarketDataEvent, _direct_market_handler)
         except Exception:
             pass
+
+        # Add lightweight structured logging for key event types and simple
+        # runtime validation hooks (duplicate detection already in EventBus).
+        try:
+            from traderoot.events.events import MarketDataEvent as _MDE, SignalEvent as _SE, OrderEvent as _OE, FillEvent as _FE
+
+            def _log_market(event: _MDE) -> None:
+                try:
+                    logger.info("MarketDataEvent", extra={"symbol": event.symbol, "price": event.price, "ts": getattr(event, "timestamp", None), "id": getattr(event, "_trace_id", None)})
+                except Exception:
+                    pass
+
+            async def _log_signal(event: _SE) -> None:
+                try:
+                    logger.info("SignalEvent", extra={"symbol": getattr(event, "symbol", None), "side": getattr(event, "side", None), "qty": getattr(event, "qty", getattr(event, "quantity", None)), "reason": getattr(event, "reason", None), "id": getattr(event, "_trace_id", None)})
+                except Exception:
+                    pass
+
+            async def _log_order(event: _OE) -> None:
+                try:
+                    # simple validation: warn if no SignalEvent subscribers exist
+                    sig_handlers = list(self.event_bus.subscribers.get(_SE, []))
+                    if not sig_handlers:
+                        logger.warning("OrderEvent published but no SignalEvent handlers registered", extra={"order": getattr(event, "order", None), "id": getattr(event, "_trace_id", None)})
+                    else:
+                        logger.info("OrderEvent", extra={"order": getattr(event, "order", None), "id": getattr(event, "_trace_id", None)})
+                except Exception:
+                    pass
+
+            def _log_fill(event: _FE) -> None:
+                try:
+                    logger.info("FillEvent", extra={"order_id": getattr(event, "order_id", None), "symbol": getattr(event, "symbol", None), "qty": getattr(event, "quantity", getattr(event, "qty", None)), "price": getattr(event, "price", None), "id": getattr(event, "_trace_id", None)})
+                except Exception:
+                    pass
+
+            # subscribe logging handlers (sync or async as appropriate)
+            try:
+                self.event_bus.subscribe(_MDE, _log_market)
+            except Exception:
+                pass
+            try:
+                self.event_bus.subscribe(_SE, _log_signal)
+            except Exception:
+                pass
+            try:
+                self.event_bus.subscribe(_OE, _log_order)
+            except Exception:
+                pass
+            try:
+                self.event_bus.subscribe(_FE, _log_fill)
+            except Exception:
+                pass
+        except Exception:
+            pass
+        # Optionally start websocket bridge (in-process) to broadcast events
+        try:
+            from traderoot.config.config_loader import load_config
+
+            cfg = load_config()
+            ws_cfg = getattr(getattr(cfg, "dashboard", None), "websocket", None)
+            ws_enabled = bool(getattr(ws_cfg, "enabled", False)) if ws_cfg is not None else False
+            ws_host = getattr(ws_cfg, "host", "0.0.0.0") if ws_cfg is not None else "0.0.0.0"
+            ws_port = int(getattr(ws_cfg, "port", 8765)) if ws_cfg is not None else 8765
+        except Exception:
+            ws_enabled = False
+            ws_host = "0.0.0.0"
+            ws_port = 8765
+
+        self._ws_bridge = None
+        if ws_enabled:
+            try:
+                from traderoot.dashboard.websocket_bridge import WebSocketBridge
+
+                self._ws_bridge = WebSocketBridge(self.event_bus, host=ws_host, port=ws_port)
+                # start bridge (non-blocking)
+                try:
+                    await self._ws_bridge.start()
+                    try:
+                        print(f"[LiveEngine] started WebSocketBridge on {ws_host}:{ws_port}")
+                    except Exception:
+                        pass
+                except Exception:
+                    self._ws_bridge = None
+            except Exception:
+                self._ws_bridge = None
         try:
             await self.market_stream.start_stream(event_bus=self.event_bus, interval=0.0, max_steps=max_steps)
         finally:
@@ -337,6 +504,15 @@ class LiveEngine:
                 if q is not None:
                     try:
                         await q.join()
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            # stop websocket bridge if running
+            try:
+                if getattr(self, "_ws_bridge", None) is not None:
+                    try:
+                        await self._ws_bridge.stop()
                     except Exception:
                         pass
             except Exception:

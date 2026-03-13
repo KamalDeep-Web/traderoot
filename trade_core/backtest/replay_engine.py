@@ -312,3 +312,24 @@ class ReplayEngine:
             logger.exception("Failed to read portfolio value")
 
         logger.info("REPLAY METRICS ticks=%d signals=%d orders=%d fills=%d portfolio_cash=%s", ticks, signals, orders, fills, pv)
+
+    def replay_events(self, event_store=None) -> None:
+        """Replay events from an EventStore by publishing them to the engine EventBus."""
+        try:
+            if event_store is None:
+                try:
+                    from traderoot.events.event_store import get_event_store
+
+                    event_store = get_event_store()
+                except Exception:
+                    logger.warning("EventStore not available for replay")
+                    return
+
+            for ev in event_store.replay():
+                try:
+                    # publish dataclass or dict-like events back to the bus
+                    self.bus.publish(ev)
+                except Exception:
+                    logger.exception("Failed to publish replayed event %s", getattr(ev, "_trace_id", None))
+        except Exception:
+            logger.exception("replay_events failed")

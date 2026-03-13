@@ -68,6 +68,18 @@ class PortfolioManager:
                 pos.avg_price = price if new_size != 0 else 0.0
 
         pos.size = new_size
+        # metrics hook (best-effort)
+        try:
+            from traderoot.monitor.event_metrics import METRICS
+
+            try:
+                METRICS.incr("portfolio_updates")
+                # set simple portfolio value gauge as cash proxy
+                METRICS.set("portfolio_value", int(self._cash))
+            except Exception:
+                pass
+        except Exception:
+            pass
 
     def portfolio_snapshot(self) -> Dict[str, Dict[str, float]]:
         """Return a lightweight snapshot of positions and cash."""

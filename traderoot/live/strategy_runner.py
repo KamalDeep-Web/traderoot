@@ -27,11 +27,17 @@ class StrategyRunner:
 
     async def _invoke_strategy(self, s: Any, bar: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
         try:
-            if asyncio.iscoroutinefunction(getattr(s, "on_bar", None)):
+            # prefer `on_market_data` interface from BaseStrategy; fallback to `on_bar` for backwards compatibility
+            if asyncio.iscoroutinefunction(getattr(s, "on_market_data", None)):
+                res = await s.on_market_data(bar)
+            elif asyncio.iscoroutinefunction(getattr(s, "on_bar", None)):
                 res = await s.on_bar(bar)
             else:
                 # call synchronously (strategies should be fast); avoid executor complexity in tests
-                res = s.on_bar(bar)
+                if hasattr(s, "on_market_data"):
+                    res = s.on_market_data(bar)
+                else:
+                    res = s.on_bar(bar)
             try:
                 print(f"[StrategyRunner] strategy {getattr(s,'__class__',None).__name__} returned {res}")
             except Exception:
@@ -120,6 +126,16 @@ class StrategyRunner:
         from traderoot.events.events import MarketDataEvent, SignalEvent
         # store event_bus for publishing inside async handlers
         self._event_bus = event_bus
+
+        # inject event_bus into strategies that accept it
+        for s in self.strategies:
+            try:
+                if hasattr(s, "set_event_bus"):
+                    s.set_event_bus(event_bus)
+                else:
+                    setattr(s, "bus", event_bus)
+            except Exception:
+                pass
 
         async def _handler(event: MarketDataEvent) -> None:
             bar = {"timestamp": event.timestamp, "symbol": event.symbol, "price": event.price}

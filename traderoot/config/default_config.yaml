@@ -1,0 +1,48 @@
+execution:
+  slippage: 0.001
+  latency_ms: 25
+  allow_partial_fills: true
+  fill_probability: 1.0
+
+engine:
+  mode: live
+  log_level: INFO
+  allow_direct_market_handler: false
+  enable_signal_to_order_passthrough: false
+
+metrics:
+  enabled: true
+  exporter_port: 8000
+  exporter_host: 0.0.0.0
+  event_metrics: true
+
+event_store:
+  enabled: true
+  path: data/events.log
+
+strategies:
+  enabled: [vwap_momentum_strategy]
+  vwap_momentum_strategy:
+    ema_fast: 5
+    ema_slow: 20
+    volume_spike_multiplier: 2.0
+    target_pct: 0.30
+    stop_loss_pct: 0.15
+    time_exit: "15:10"
+    default_qty: 1
+
+dashboard:
+  enabled: true
+  type: streamlit
+  # websocket bridge options (if using websocket bridge instead of file tailing)
+  websocket:
+    enabled: true
+    host: 0.0.0.0
+    port: 8765
+
+risk:
+  enabled: true
+  max_position_size: 10
+  max_trades_per_day: 20
+  max_capital_exposure: 500000
+  max_daily_loss: 5000

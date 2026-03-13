@@ -7,6 +7,10 @@ import threading
 import uuid
 import logging
 from trade_core.core.event_bus import get_event_bus, ORDER_EVENT, FILL_EVENT, TICK_EVENT, CANDLE_EVENT
+try:
+    from traderoot.monitor.event_metrics import METRICS
+except Exception:
+    METRICS = None
 
 from typing import Tuple
 
@@ -107,6 +111,12 @@ class OrderManager:
             if _oc < 20:
                 print("[ORDER DEBUG]", "symbol=", symbol, "side=", side_u, "qty=", quantity)
                 self._debug_order_count = _oc + 1
+        except Exception:
+            pass
+        # track order submitted metric
+        try:
+            if METRICS is not None:
+                METRICS.incr("orders_submitted")
         except Exception:
             pass
 
@@ -440,6 +450,12 @@ class OrderManager:
             try:
                 evt = {"order_id": order_id, "symbol": order.symbol, "filled_qty": filled, "fill_price": f.get("fill_price"), "commission": f.get("commission")}
                 get_event_bus().publish(FILL_EVENT, evt)
+                # track order filled metric
+                try:
+                    if METRICS is not None:
+                        METRICS.incr("orders_filled")
+                except Exception:
+                    pass
             except Exception:
                 logger.exception("Failed to publish FILL_EVENT from ExecutionModel for %s", order_id)
 

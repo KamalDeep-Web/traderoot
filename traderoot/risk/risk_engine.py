@@ -63,7 +63,19 @@ class RiskEngine:
                 ok = self.validate(order, portfolio_equity=None)
                 if ok:
                     try:
-                        event_bus.publish(OrderEvent(order=order))
+                        # Instead of publishing an executable OrderEvent, emit a TradeSuggestionEvent
+                        try:
+                            from traderoot.events.events import TradeSuggestionEvent
+                        except Exception:
+                            TradeSuggestionEvent = None
+                        if TradeSuggestionEvent is not None:
+                            ts = float(order.get("price", order.get("limit_price", 0.0)) or 0.0)
+                            # ensure we do not pass stop/target from strategies; RiskManager should compute them
+                            sug = TradeSuggestionEvent(symbol=order.get("symbol"), side=order.get("side", "BUY"), entry_price=ts, quantity=float(order.get("quantity", order.get("qty", 0.0)) or 0.0), stop_loss=None, target_price=None, strategy_name=order.get("strategy"))
+                            event_bus.publish(sug)
+                        else:
+                            # fallback: publish non-approved OrderEvent (will not be routed)
+                            event_bus.publish(OrderEvent(order=order, approved=False))
                     except Exception:
                         pass
                 else:

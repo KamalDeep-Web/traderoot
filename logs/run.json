@@ -1,0 +1,12 @@
+{
+  "start_ts": "2026-03-13T19:02:38.510465",
+  "config": {
+    "strategies": 1,
+    "has_broker": true
+  },
+  "end_ts": "2026-03-13T19:02:40.143794",
+  "summary": {
+    "duration_s": 1.632843,
+    "final_equity": 0.0
+  }
+}

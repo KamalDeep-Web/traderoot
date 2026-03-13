@@ -7,10 +7,11 @@ from traderoot.live.strategy_runner import StrategyRunner
 class StrategyManager:
     """Manage named strategies and coordinate with a StrategyRunner."""
 
-    def __init__(self) -> None:
+    def __init__(self, allocator: Any | None = None) -> None:
         self._strategies: Dict[str, Any] = {}
         # StrategyRunner will be used to dispatch market data
         self.runner = StrategyRunner(strategies=[])
+        self.allocator = allocator
 
     def register_strategy(self, name: Optional[str], strategy: Any) -> str:
         """Register a strategy under `name`. If name is None, generate one.
@@ -27,6 +28,12 @@ class StrategyManager:
         self._strategies[name] = strategy
         # keep runner's list in sync
         self.runner.strategies.append(strategy)
+        # register with allocator (default weight 0.0) if provided
+        try:
+            if self.allocator is not None:
+                self.allocator.allocate(name, 0.0)
+        except Exception:
+            pass
         return name
 
     def start_strategy(self, name: str) -> bool:
