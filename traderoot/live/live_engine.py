@@ -72,11 +72,22 @@ class LiveEngine:
 
         # if a StrategyRunner was provided, use it; otherwise build one from strategies
         try:
+            from traderoot.live.strategy_manager import StrategyManager
+
+            # if user passed a StrategyRunner, keep existing behavior
             if isinstance(self.strategy, StrategyRunner):
                 sr = self.strategy
                 sr.register(self.event_bus)
+                self.strategy_manager = None
             else:
-                sr = StrategyRunner(strategies=self.strategies)
+                # create a StrategyManager and register any provided strategies
+                manager = StrategyManager()
+                for s in self.strategies:
+                    try:
+                        manager.register_strategy(None, s)
+                    except Exception:
+                        pass
+                sr = manager.runner
                 try:
                     print(f"[LiveEngine] wrapped strategies count={len(getattr(sr,'strategies',[]))}")
                 except Exception:
@@ -103,8 +114,9 @@ class LiveEngine:
                 if not any_registered:
                     # no symbol-based routing configured — fall back to classic behavior
                     sr.register(self.event_bus)
+                self.strategy_manager = manager
         except Exception:
-            pass
+            self.strategy_manager = None
 
         # register risk engine
         try:
